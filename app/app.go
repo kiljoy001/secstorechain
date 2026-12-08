@@ -348,6 +348,22 @@ func (a *Application) Query(req types.RequestQuery) types.ResponseQuery {
 		}
 		b, _ := json.Marshal(rec)
 		return types.ResponseQuery{Code: CodeOK, Log: "exists", Key: req.Data, Value: b, Height: a.state.Height}
+	case path == "/dids":
+		prefix := []byte(didStoragePrefix)
+		it, err := a.db.Iterator(prefix, []byte(didStoragePrefix+"~"))
+		if err != nil {
+			return types.ResponseQuery{Code: CodeBadFormat, Log: err.Error()}
+		}
+		defer it.Close()
+		var dids []string
+		for ; it.Valid(); it.Next() {
+			dids = append(dids, DIDPrefix+strings.TrimPrefix(string(it.Key()), didStoragePrefix))
+		}
+		if dids == nil {
+			dids = []string{}
+		}
+		b, _ := json.Marshal(dids)
+		return types.ResponseQuery{Code: CodeOK, Log: "ok", Key: []byte("/dids"), Value: b, Height: a.state.Height}
 	case strings.HasPrefix(path, "/did/"):
 		id, err := ParseDIDID(strings.TrimPrefix(path, "/did/"))
 		if err != nil {
