@@ -53,3 +53,6 @@ require (
 	google.golang.org/grpc v1.50.1 // indirect
 	google.golang.org/protobuf v1.28.2-0.20220831092852-f930b1dc76e8 // indirect
 )
+
+replace github.com/go-kit/log => ./third_party/go-kit-log
+replace github.com/rcrowley/go-metrics => ./third_party/go-metrics
