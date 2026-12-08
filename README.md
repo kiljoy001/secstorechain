@@ -47,8 +47,11 @@ plaintext; encryption stays in
 | binary | role |
 |---|---|
 | `secstoreapp` | ABCI application (socket server, like 9mint's kvstore) |
-| `secstoresync` | client: `keygen`, `pubkey`, `push`, `pull`, `list`, `validators` |
-| 9mint `tendermint` | the consensus node (separate repo) |
+| `secstoresync` | secstore blob client: `keygen`, `pubkey`, `push`, `pull`, `list`, `validators` |
+| `didgateway` | HTTP/CORS `application/did+json` gateway in front of `9mint` RPC |
+| `didctl` | Hybrid Ed25519 + ML-DSA-65 `did:9mint` CLI with encrypted `euro-factotum-key-v1` keyfiles |
+| `did9pfs` | Native 9P2000 filesystem over `9mint` (`/status`, `/submit`, `/dids/<id>`) |
+| 9mint `tendermint` | the consensus node (separate repo: `github.com/kiljoy001/9mint`) |
 
 Genesis carries the device allowlist:
 
@@ -92,3 +95,55 @@ manual local/remote file juggling: pull the committed blob into
 the local secstore2 store, decrypt, load factotum.  Setting the
 identity's secstore field to `chain!<rpc-url>` makes the
 supervisor use it instead of the legacy sync.
+
+
+## Version 2: Hybrid Post-Quantum `did:9mint` & Native 9P2000
+
+Version 2 transactions add **BSI TR-02102 hybrid Ed25519 + ML-DSA-65** signatures (and `X25519 + ML-KEM-768` KEM support) plus tokenless W3C DID operations (`did_put`, `did_rotate`, `did_revoke`) with dual-homed **HTTPS + Yggdrasil (`200::/7`)** service endpoint validation and monotonic `(epoch, revision)` CAS.
+
+- **Live browser playground:** https://scottjguyton.dev/euro-social/
+- **Companion C# / WASM / DisVM + formal verification (Dafny, Z3, TLA+):** https://github.com/kiljoy001/euro-factotum
+- **Live 6-node `euro-9mint-1` cluster (Debian, Alpine, and 9front over Yggdrasil):**
+  - https://scottjguyton.dev/9mint/status
+  - https://halatha.rentonsoftworks.com/9mint/status
+
+### CLI (`didctl`) & HTTP Gateway (`didgateway`)
+
+```sh
+go build -o didgateway ./cmd/didgateway
+go build -o didctl ./cmd/didctl
+
+./didgateway -listen 127.0.0.1:8090 -rpc http://127.0.0.1:26657 &
+
+export DIDCTL_PASS='your-passphrase'
+./didctl keygen
+./didctl put -aka "acct:you@mastodon.instance,@you:matrix.homeserver"
+./didctl resolve -did did:9mint:<id>
+```
+
+Encrypted keyfiles use format `euro-factotum-key-v1` (PBKDF2-SHA256 200,000 iterations + AES-256-GCM) and are byte-for-byte interoperable with the browser WASM app.
+
+### Native 9P2000 Mount (`did9pfs`) & Plan 9 / 9front Support
+
+All five binaries cross-compile natively for **Plan 9 / 9front (`GOOS=plan9 GOARCH=amd64`)**:
+
+```sh
+GOOS=plan9 GOARCH=amd64 go build -o secstoreapp ./cmd/secstoreapp
+GOOS=plan9 GOARCH=amd64 go build -o didgateway  ./cmd/didgateway
+GOOS=plan9 GOARCH=amd64 go build -o didctl      ./cmd/didctl
+GOOS=plan9 GOARCH=amd64 go build -o did9pfs     ./cmd/did9pfs
+```
+
+On 9front, mount the live BFT DID chain directly into your namespace:
+
+```rc
+did9pfs -listen 127.0.0.1:5649 -rpc http://127.0.0.1:26657 &
+srv -n tcp!127.0.0.1!5649 did9p /n/did
+cat /n/did/status
+ls -l /n/did/dids
+cat /n/did/dids/<id>
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
