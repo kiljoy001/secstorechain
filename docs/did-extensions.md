@@ -128,12 +128,13 @@ configuration and committed application state:
    existing more specific code where one applies) with a bounded, clear message. No partial
    document is stored.
 
-**Numbers.** A credential's numeric values must be integers in the range ±2^53. A larger value
-is encoded as a JSON string, not a number: `fogmember` already does this for `start_ticks` and
-`status_ticks`. A number outside ±2^53 is rejected by the validator, not rounded. RFC 8785
-serializes numbers as IEEE-754 doubles (ECMAScript formatting), and RFC 8785 section 3.2.2.3 and
-I-JSON require integers outside the exact range to be represented as strings; accepting one as
-a number would make the JCS bytes depend on a lossy conversion.
+**Numbers.** A credential's numeric values must be integers with absolute value at most
+2^53 − 1. A larger value is encoded as a JSON string, not a number: `fogmember` already does
+this for `start_ticks` and `status_ticks`. A number outside |n| ≤ 2^53 − 1 is rejected by the
+validator, not rounded. RFC 8785 serializes numbers as IEEE-754 doubles (ECMAScript formatting),
+and RFC 8785 section 3.2.2.3 and I-JSON require integers outside the exact range to be
+represented as strings; accepting one as a number would make the JCS bytes depend on a lossy
+conversion.
 
 Error messages are part of the contract because operators diagnose configuration mistakes from
 them. Examples:
@@ -230,7 +231,8 @@ tests are:
   activation height), unknown extension rejection with the exact error, each kind/size/item
   limit, marshal/unmarshal round-trip preserving raw bytes and deterministic key order,
   `credentials` happy path and each failure (issuer missing service, bad proof, revoked subject,
-  address mismatch, too many items), `Info` hash, state hash at activation, fail-closed startup.
+  address mismatch, too many items, the exact integer bound 2^53 − 1 accepted and 2^53
+  rejected), `Info` hash, state hash at activation, fail-closed startup.
 - **Property (`gopter` or `testing/quick`):** generated extension values of each kind round-trip
   byte-for-byte through marshal/unmarshal; generated configurations hash deterministically
   regardless of key order; validation is deterministic across repeated runs.
@@ -244,8 +246,8 @@ tests are:
   vector includes a nested object, an array, a Unicode string, a large tick value encoded as a
   JSON string, and `<`, `>`, `&` characters, so the two implementations are pinned to identical
   bytes before any credential is accepted. A separate rejection case covers a number outside
-  ±2^53, which must fail rather than be rounded. A JCS mismatch is a signature failure, not a
-  format variation.
+  |n| ≤ 2^53 − 1, which must fail rather than be rounded; the boundary case 2^53 − 1 is
+  accepted. A JCS mismatch is a signature failure, not a format variation.
 - **Fuzz:** `go test -fuzz` on the extension/document parser and the credential proof parser;
   arbitrary top-level members, kinds, sizes and credential bytes must produce a bounded error or
   a stored value, never a panic, silent drop or unbounded allocation.
