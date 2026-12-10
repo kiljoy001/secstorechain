@@ -110,11 +110,15 @@ configuration and committed application state:
    - the issuer is a DID string; the issuer's DID document exists, is not revoked, and has a
      service entry whose `type` is `issuer_service_type` (the membership profile uses
      `FogClusterOwner`);
-   - the `proof` verifies the credential's canonical bytes (the credential JSON without
-     `proof`) against the issuer document's current hybrid Ed25519 + ML-DSA-65 key
-     (`HybridEd25519MLDSA65_2026`, the same verification the app already uses for DID
-     signatures); the proof envelope is `type`, `verificationMethod`, `proofValue`,
-     `proofValueMlDsa65`, and an optional `created`/`proofPurpose`;
+   - the `proof` verifies the credential's canonical bytes against the issuer document's
+     current hybrid Ed25519 + ML-DSA-65 key (`HybridEd25519MLDSA65_2026`, the same verification
+     the app already uses for DID signatures); the proof envelope is `type`,
+     `verificationMethod`, `proofValue`, `proofValueMlDsa65`, and an optional
+     `created`/`proofPurpose`. The canonical bytes are **RFC 8785 JSON Canonicalization Scheme
+     (JCS)** over the credential object with the `proof` member removed. Go and C# must both
+     implement JCS; Go's default `encoding/json` output is not used (it routes numbers through
+     `float64` and HTML-escapes `<`, `>`, `&`), and neither is a language-specific struct field
+     order. Sign and verify exactly the JCS bytes, not the enclosing document's bytes;
    - `credentialSubject.id` is a DID string; the subject DID document exists and is not
      revoked;
    - if `subject_service_type` is set, the subject document has a service entry of that type;
@@ -123,6 +127,13 @@ configuration and committed application state:
 6. A failure is a semantic rejection: `CheckTx` and `DeliverTx` return `CodeBadFormat` (or the
    existing more specific code where one applies) with a bounded, clear message. No partial
    document is stored.
+
+**Numbers.** A credential's numeric values must be integers in the range ±2^53. A larger value
+is encoded as a JSON string, not a number: `fogmember` already does this for `start_ticks` and
+`status_ticks`. A number outside ±2^53 is rejected by the validator, not rounded. RFC 8785
+serializes numbers as IEEE-754 doubles (ECMAScript formatting), and RFC 8785 section 3.2.2.3 and
+I-JSON require integers outside the exact range to be represented as strings; accepting one as
+a number would make the JCS bytes depend on a lossy conversion.
 
 Error messages are part of the contract because operators diagnose configuration mistakes from
 them. Examples:
@@ -227,6 +238,14 @@ tests are:
   `activation_height` (or no configuration file) produces the same bytes and app hash as the old
   binary: the extra members are dropped, not rejected. The test compares the pre-activation path
   against a fixture produced by the legacy encoding.
+- **Cross-language JCS vector:** `testdata/` holds one fixed credential, its RFC 8785 JCS bytes
+  and the SHA-384 of those bytes. The Go tests recompute the JCS bytes and the SHA-384 and
+  compare; the C# signer (the Fog/owner-agent implementation) verifies the same fixture. The
+  vector includes a nested object, an array, a Unicode string, a large tick value encoded as a
+  JSON string, and `<`, `>`, `&` characters, so the two implementations are pinned to identical
+  bytes before any credential is accepted. A separate rejection case covers a number outside
+  ±2^53, which must fail rather than be rounded. A JCS mismatch is a signature failure, not a
+  format variation.
 - **Fuzz:** `go test -fuzz` on the extension/document parser and the credential proof parser;
   arbitrary top-level members, kinds, sizes and credential bytes must produce a bounded error or
   a stored value, never a panic, silent drop or unbounded allocation.
