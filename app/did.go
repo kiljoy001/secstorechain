@@ -62,6 +62,10 @@ type DIDDocument struct {
 	Epoch              uint32                  `json:"epoch"`
 	Revision           uint32                  `json:"revision"`
 	Revoked            bool                    `json:"revoked"`
+
+	// Extensions holds configured non-core top-level members. The stub keeps
+	// them out of the wire format; the implementation round-trips them.
+	Extensions map[string]json.RawMessage `json:"-"`
 }
 
 // ParseDIDID accepts either a bare identifier or a full did:9mint:<id>

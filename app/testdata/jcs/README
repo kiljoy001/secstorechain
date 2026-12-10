@@ -1,0 +1,27 @@
+JCS cross-language vector
+=========================
+
+Credential:  credential.json
+Canonical:   canonical.json   (RFC 8785 JCS bytes, no trailing newline)
+SHA-384:     sha384.txt       (hex, with newline)
+
+Generated with:
+
+    python3 -m venv /tmp/opencode/jcs-venv
+    /tmp/opencode/jcs-venv/bin/pip install rfc8785==0.1.4
+    /tmp/opencode/jcs-venv/bin/python -c 'import json, rfc8785; print(rfc8785.dumps(json.load(open("credential.json"))))'
+
+Package: rfc8785 0.1.4 (Trail of Bits), a real RFC 8785 implementation. Python's
+json.dumps(sort_keys=True) is not used and must not be used: it sorts by Unicode code
+point, while JCS sorts by UTF-16 code units and has its own number and escaping rules.
+
+The vector pins the ordering with two keys that sort differently under the two rules:
+"😀" (U+1F600, UTF-16 D83D DE00) and "￿" (U+FFFF). UTF-16 order is "😀" before "￿";
+code-point order is "￿" before "😀". The canonical file therefore has "😀" first.
+
+The vector also covers a nested object, an array, a Unicode string, `<`, `>`, `&`
+(which Go's encoding/json would HTML-escape), and a large tick value carried as a
+JSON string rather than a number.
+
+Both the Go validator and the C# signer must reproduce canonical.json and its SHA-384.
+A mismatch is a signature failure, not a format variation.
