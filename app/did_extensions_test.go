@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/tendermint/tendermint/abci/types"
+	ptypes "github.com/tendermint/tendermint/proto/tendermint/types"
 
 	"secstorechain/app"
 )
@@ -165,7 +166,7 @@ func TestConfiguredExtensionIsInertBeforeActivation(t *testing.T) {
 	}
 	kp := newKey(t)
 
-	a.Commit() // height 1
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 1}})
 	pre := newDoc(t, "pre", kp, "SecStoreVault", "tcp://[200::1]:11111")
 	pre.Extensions = stringExtension("hello")
 	deliverDID(t, a, kp, "did_put", "pre", 1, 1, pre)
@@ -173,13 +174,60 @@ func TestConfiguredExtensionIsInertBeforeActivation(t *testing.T) {
 		t.Fatalf("pre-activation member was kept: %v", got.Extensions)
 	}
 
-	a.Commit() // height 2
+	a.Commit()
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 2}})
 	post := newDoc(t, "post", kp, "SecStoreVault", "tcp://[200::1]:11111")
 	post.Extensions = stringExtension("hello")
 	deliverDID(t, a, kp, "did_put", "post", 1, 1, post)
 	got := queryDID(t, a, "post")
 	if string(got.Extensions["x"]) != `"hello"` {
 		t.Fatalf("post-activation member was not kept: %v", got.Extensions)
+	}
+}
+
+func TestActivationBoundaryUsesBlockHeight(t *testing.T) {
+	cfg := loadConfig(t, `{"version":1,"activation_height":2,"extensions":{"x":{"kind":"string","max_encoded_bytes":32,"validator":"none"}}}`)
+	a, err := app.NewWithDIDExtensions("", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp := newKey(t)
+
+	// Between blocks at height 0 the next block is 1, still below activation:
+	// CheckTx must behave as legacy and drop the unconfigured member.
+	preMempool := newDoc(t, "boundary-mempool-pre", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	preMempool.Extensions = map[string]json.RawMessage{"y": json.RawMessage(`"hello"`)}
+	if code, log := checkDID(t, a, kp, "did_put", "boundary-mempool-pre", 1, 1, preMempool); code != app.CodeOK {
+		t.Fatalf("between-block CheckTx at height 1 code = %d (%s)", code, log)
+	}
+
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 1}})
+	pre := newDoc(t, "boundary-pre", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	pre.Extensions = stringExtension("hello")
+	deliverDID(t, a, kp, "did_put", "boundary-pre", 1, 1, pre)
+	if got := queryDID(t, a, "boundary-pre"); len(got.Extensions) != 0 {
+		t.Fatalf("block 1 kept the member: %v", got.Extensions)
+	}
+	a.Commit()
+
+	// Between blocks at state height 1 the next block is 2, at activation:
+	// CheckTx must reject the unconfigured member now, not treat it as legacy.
+	postMempool := newDoc(t, "boundary-mempool-post", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	postMempool.Extensions = map[string]json.RawMessage{"y": json.RawMessage(`"hello"`)}
+	if code, log := checkDID(t, a, kp, "did_put", "boundary-mempool-post", 1, 1, postMempool); code != app.CodeBadFormat {
+		t.Fatalf("between-block CheckTx at height 2 code = %d (%s)", code, log)
+	}
+
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 2}})
+	post := newDoc(t, "boundary-post", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	post.Extensions = stringExtension("hello")
+	deliverDID(t, a, kp, "did_put", "boundary-post", 1, 1, post)
+	if got := queryDID(t, a, "boundary-post"); string(got.Extensions["x"]) != `"hello"` {
+		t.Fatalf("block 2 dropped the member: %v", got.Extensions)
+	}
+	a.Commit()
+	if got := a.Info(types.RequestInfo{}).LastBlockHeight; got != 2 {
+		t.Fatalf("last block height = %d, want 2", got)
 	}
 }
 
@@ -478,5 +526,121 @@ func TestJCSFixture(t *testing.T) {
 	}
 	if gotSum := hex.EncodeToString(sum[:]); gotSum != strings.TrimSpace(string(wantSum)) {
 		t.Fatalf("SHA-384 = %s, want %s", gotSum, strings.TrimSpace(string(wantSum)))
+	}
+}
+
+func TestLegacyEncodingByteIdentical(t *testing.T) {
+	type legacyDocument struct {
+		Context            []string                    `json:"@context"`
+		ID                 string                      `json:"id"`
+		AlsoKnownAs        []string                    `json:"alsoKnownAs,omitempty"`
+		VerificationMethod []app.DIDVerificationMethod `json:"verificationMethod"`
+		Authentication     []string                    `json:"authentication,omitempty"`
+		AssertionMethod    []string                    `json:"assertionMethod,omitempty"`
+		Service            []app.DIDService            `json:"service,omitempty"`
+		Epoch              uint32                      `json:"epoch"`
+		Revision           uint32                      `json:"revision"`
+		Revoked            bool                        `json:"revoked"`
+	}
+	kp := newKey(t)
+	doc := newDoc(t, "legacy-bytes", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	legacy := legacyDocument{
+		Context:            doc.Context,
+		ID:                 doc.ID,
+		AlsoKnownAs:        doc.AlsoKnownAs,
+		VerificationMethod: doc.VerificationMethod,
+		Authentication:     doc.Authentication,
+		AssertionMethod:    doc.AssertionMethod,
+		Service:            doc.Service,
+		Epoch:              doc.Epoch,
+		Revision:           doc.Revision,
+		Revoked:            doc.Revoked,
+	}
+	want, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNil, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Extensions = map[string]json.RawMessage{}
+	gotEmpty, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotNil, want) {
+		t.Fatalf("nil extensions changed the legacy bytes:\n got %s\nwant %s", gotNil, want)
+	}
+	if !bytes.Equal(gotEmpty, want) {
+		t.Fatalf("empty non-nil extensions changed the legacy bytes:\n got %s\nwant %s", gotEmpty, want)
+	}
+}
+
+func TestInfoDataExactWithNilConfig(t *testing.T) {
+	a, err := app.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Info(types.RequestInfo{}).Data; got != `{"size":0,"devices":0}` {
+		t.Fatalf("legacy Info.Data = %q", got)
+	}
+}
+
+func TestMarshalRejectsCoreExtensionName(t *testing.T) {
+	doc := &app.DIDDocument{
+		Context: []string{app.DIDContext},
+		ID:      app.DIDForID("core-extension"),
+		Extensions: map[string]json.RawMessage{
+			"id": json.RawMessage(`"shadow"`),
+		},
+	}
+	if _, err := json.Marshal(doc); err == nil {
+		t.Fatal("a core field name was accepted as an extension")
+	}
+}
+
+func TestAtPrefixedExtensionRoundTripsAndIsPolicyChecked(t *testing.T) {
+	kp := newKey(t)
+	doc := newDoc(t, "at", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	doc.Extensions = map[string]json.RawMessage{"@x": json.RawMessage(`{}`)}
+	first, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out app.DIDDocument
+	if err := json.Unmarshal(first, &out); err != nil {
+		t.Fatal(err)
+	}
+	if string(out.Extensions["@x"]) != `{}` {
+		t.Fatalf("@x was not round-tripped: %v", out.Extensions)
+	}
+	second, err := json.Marshal(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("@x round-trip changed bytes: %s vs %s", first, second)
+	}
+
+	cfg := loadConfig(t, `{"version":1,"activation_height":2,"extensions":{"x":{"kind":"string","max_encoded_bytes":8,"validator":"none"}}}`)
+	a, err := app.NewWithDIDExtensions("", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 1}})
+	pre := newDoc(t, "at-pre", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	pre.Extensions = map[string]json.RawMessage{"@x": json.RawMessage(`{}`)}
+	deliverDID(t, a, kp, "did_put", "at-pre", 1, 1, pre)
+	if got := queryDID(t, a, "at-pre"); len(got.Extensions) != 0 {
+		t.Fatalf("pre-activation @x was kept: %v", got.Extensions)
+	}
+
+	a.Commit()
+	a.BeginBlock(types.RequestBeginBlock{Header: ptypes.Header{Height: 2}})
+	post := newDoc(t, "at-post", kp, "SecStoreVault", "tcp://[200::1]:11111")
+	post.Extensions = map[string]json.RawMessage{"@x": json.RawMessage(`{}`)}
+	if code, log := checkDID(t, a, kp, "did_put", "at-post", 1, 1, post); code != app.CodeBadFormat {
+		t.Fatalf("post-activation @x code = %d (%s)", code, log)
 	}
 }

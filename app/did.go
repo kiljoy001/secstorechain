@@ -9,10 +9,12 @@ package app
 // blobs, and may be revoked permanently.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 )
 
@@ -63,9 +65,70 @@ type DIDDocument struct {
 	Revision           uint32                  `json:"revision"`
 	Revoked            bool                    `json:"revoked"`
 
-	// Extensions holds configured non-core top-level members. The stub keeps
-	// them out of the wire format; the implementation round-trips them.
+	// Extensions holds configured non-core top-level members. The custom
+	// marshal/unmarshal below keeps them at the top level while preserving the
+	// core field order byte-for-byte in legacy mode.
 	Extensions map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON populates the fixed core fields and the non-core extension map.
+func (d *DIDDocument) UnmarshalJSON(data []byte) error {
+	type core DIDDocument
+	var c core
+	if err := json.Unmarshal(data, &c); err != nil {
+		return err
+	}
+	*d = DIDDocument(c)
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	for name, raw := range all {
+		if didCoreFields[name] {
+			continue
+		}
+		if d.Extensions == nil {
+			d.Extensions = make(map[string]json.RawMessage)
+		}
+		d.Extensions[name] = raw
+	}
+	return nil
+}
+
+// MarshalJSON emits the core fields in their original order and then the
+// configured extensions, sorted by name. With no extensions it is byte-identical
+// to the legacy struct encoding.
+func (d DIDDocument) MarshalJSON() ([]byte, error) {
+	type core DIDDocument
+	coreBytes, err := json.Marshal(core(d))
+	if err != nil {
+		return nil, err
+	}
+	if len(d.Extensions) == 0 {
+		return coreBytes, nil
+	}
+	names := make([]string, 0, len(d.Extensions))
+	for name := range d.Extensions {
+		if didCoreFields[name] {
+			return nil, fmt.Errorf("did: extension %q collides with a core field", name)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b bytes.Buffer
+	b.Write(coreBytes[:len(coreBytes)-1])
+	for _, name := range names {
+		b.WriteByte(',')
+		key, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(key)
+		b.WriteByte(':')
+		b.Write(d.Extensions[name])
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
 }
 
 // ParseDIDID accepts either a bare identifier or a full did:9mint:<id>
@@ -344,6 +407,11 @@ func (a *Application) checkDIDTx(tx *Tx) (*Tx, uint32, string) {
 
 	default:
 		return nil, CodeBadFormat, ErrDID.Error()
+	}
+	if tx.Document != nil {
+		if code, log := a.applyExtensionPolicy(tx.Document); code != CodeOK {
+			return nil, code, log
+		}
 	}
 	return tx, CodeOK, "ok"
 }

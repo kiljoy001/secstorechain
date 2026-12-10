@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"testing/quick"
 
@@ -26,13 +25,17 @@ func writeTempConfig(t *testing.T, body string) string {
 // DID document JSON, without depending on map iteration order.
 func TestPropertyExtensionRoundTrip(t *testing.T) {
 	f := func(value string) bool {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return false
+		}
 		doc := &app.DIDDocument{
 			Context:  []string{app.DIDContext},
 			ID:       app.DIDForID("property"),
 			Epoch:    1,
 			Revision: 1,
 			Extensions: map[string]json.RawMessage{
-				"x": json.RawMessage(strconv.Quote(value)),
+				"x": raw,
 			},
 		}
 		first, err := json.Marshal(doc)
@@ -47,7 +50,7 @@ func TestPropertyExtensionRoundTrip(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		return bytes.Equal(first, second) && string(out.Extensions["x"]) == strconv.Quote(value)
+		return bytes.Equal(first, second) && bytes.Equal(out.Extensions["x"], raw)
 	}
 	if err := quick.Check(f, &quick.Config{MaxCount: 100}); err != nil {
 		t.Fatal(err)
