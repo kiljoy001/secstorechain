@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tendermint/tendermint/abci/types"
@@ -39,6 +40,9 @@ type State struct {
 	Height  int64  `json:"height"`
 	AppHash []byte `json:"app_hash"`
 	Size    int64  `json:"size"`
+
+	DIDExtensionsHash       string `json:"did_extensions_hash,omitempty"`
+	DIDExtensionsActivation int64  `json:"did_extensions_activation,omitempty"`
 }
 
 type Application struct {
@@ -47,13 +51,40 @@ type Application struct {
 	state         State
 	devices       map[string]bool   // hex ed25519 pubs allowed to write
 	hybridDevices map[string]string // ed25519 pub hex -> bound ML-DSA-65 pub hex
+	extensions    *DIDExtensions
+	currentHeight int64 // header height set by BeginBlock for the current block
+}
+
+// BeginBlock records the height of the block whose transactions are being
+// delivered, so activation is decided by the block height, not the last
+// committed height.
+func (a *Application) BeginBlock(req types.RequestBeginBlock) types.ResponseBeginBlock {
+	a.currentHeight = req.Header.Height
+	return types.ResponseBeginBlock{}
+}
+
+// blockHeight is the height currently being processed. Outside BeginBlock
+// (mempool CheckTx, tests that commit directly) it is the next block.
+func (a *Application) blockHeight() int64 {
+	if a.currentHeight > 0 {
+		return a.currentHeight
+	}
+	return a.state.Height + 1
 }
 
 var _ types.Application = (*Application)(nil)
 
 // New opens (or creates) the application state in dir.  An empty
-// dir is an in-memory database, for tests.
-func New(dir string) (*Application, error) {
+// dir is an in-memory database, for tests.  No extensions are configured:
+// the pre-activation legacy behaviour applies.
+func New(dir string) (*Application, error) { return newApplication(dir, nil) }
+
+// NewWithDIDExtensions opens the application with a DID-extension configuration.
+func NewWithDIDExtensions(dir string, ext *DIDExtensions) (*Application, error) {
+	return newApplication(dir, ext)
+}
+
+func newApplication(dir string, ext *DIDExtensions) (*Application, error) {
 	var db dbm.DB
 	var err error
 	if dir == "" {
@@ -68,11 +99,26 @@ func New(dir string) (*Application, error) {
 		db:            db,
 		devices:       map[string]bool{},
 		hybridDevices: map[string]string{},
+		extensions:    ext,
 	}
 	if b, err := db.Get(stateKey); err == nil && len(b) > 0 {
 		if err := json.Unmarshal(b, &app.state); err != nil {
 			return nil, err
 		}
+	}
+	if app.state.DIDExtensionsHash != "" {
+		if ext == nil || ext.Hash() != app.state.DIDExtensionsHash {
+			if app.state.Height >= app.state.DIDExtensionsActivation {
+				_ = db.Close()
+				if ext == nil {
+					return nil, fmt.Errorf("did extensions: configuration required at height %d", app.state.Height)
+				}
+				return nil, fmt.Errorf("did extensions: configuration hash mismatch at height %d", app.state.Height)
+			}
+		}
+	} else if ext != nil && app.state.Height >= ext.ActivationHeight {
+		_ = db.Close()
+		return nil, fmt.Errorf("did extensions: state has no configuration hash at height %d", app.state.Height)
 	}
 	if b, err := db.Get(devicesKey); err == nil && len(b) > 0 {
 		var devs []string
@@ -286,8 +332,14 @@ func (a *Application) DeliverTx(req types.RequestDeliverTx) types.ResponseDelive
 }
 
 func (a *Application) Info(req types.RequestInfo) types.ResponseInfo {
+	data := fmt.Sprintf(`{"size":%d,"devices":%d`, a.state.Size, len(a.devices))
+	if a.extensions != nil {
+		data += fmt.Sprintf(`,"did_extensions_hash":%q,"did_extensions_activation":%d`,
+			a.extensions.Hash(), a.extensions.ActivationHeight)
+	}
+	data += "}"
 	return types.ResponseInfo{
-		Data:             fmt.Sprintf("{\"size\":%d,\"devices\":%d}", a.state.Size, len(a.devices)),
+		Data:             data,
 		Version:          version.ABCIVersion,
 		AppVersion:       ProtocolVersion,
 		LastBlockHeight:  a.state.Height,
@@ -320,6 +372,11 @@ func (a *Application) InitChain(req types.RequestInitChain) types.ResponseInitCh
 			_ = a.saveDevices()
 			_ = a.saveHybridDevices()
 		}
+	}
+	if a.extensions != nil && a.extensions.ActivationHeight <= 1 {
+		a.state.DIDExtensionsHash = a.extensions.Hash()
+		a.state.DIDExtensionsActivation = a.extensions.ActivationHeight
+		_ = a.saveState()
 	}
 	return types.ResponseInitChain{Validators: req.Validators}
 }
@@ -417,9 +474,19 @@ func (a *Application) Commit() types.ResponseCommit {
 	}
 	hashRange(blobPrefix)
 	hashRange(didStoragePrefix)
+	height := a.blockHeight()
+	if a.extensions != nil && height >= a.extensions.ActivationHeight {
+		hash := a.extensions.Hash()
+		h.Write([]byte("did-extensions-v1"))
+		h.Write([]byte(hash))
+		h.Write([]byte(strconv.FormatInt(a.extensions.ActivationHeight, 10)))
+		a.state.DIDExtensionsHash = hash
+		a.state.DIDExtensionsActivation = a.extensions.ActivationHeight
+	}
 	sum := h.Sum(nil)
 	a.state.AppHash = sum
-	a.state.Height++
+	a.state.Height = height
+	a.currentHeight = 0
 	_ = a.saveState()
 	return types.ResponseCommit{Data: sum}
 }
